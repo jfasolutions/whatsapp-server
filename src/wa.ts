@@ -78,17 +78,27 @@ export async function createSession(options: createSessionOptions) {
   // de Promise.all porque queremos SEMPRE terminar a limpeza local (banco +
   // mapa em memória) mesmo que o logout falhe, e precisamos saber qual dos
   // dois aconteceu pra responder direito pra quem chamou.
-  const destroy = async (logout = true) => {
+  //
+  // wipeData controla se as credenciais salvas (prisma.session e o resto)
+  // são apagadas. Isso só pode ser true quando o WhatsApp de fato confirmou
+  // o logout (DisconnectReason.loggedOut) — dar as credenciais como perdidas
+  // só porque esgotaram as tentativas de reconexão (doNotReconnect) forçaria
+  // um QR code novo por causa de uma simples queda de rede/energia, mesmo
+  // com o aparelho continuando linkado de verdade no WhatsApp.
+  const destroy = async (logout = true, wipeData = true) => {
     let logoutSucceeded = !logout;
     try {
-      const [logoutResult] = await Promise.allSettled([
-        logout ? socket.logout() : Promise.resolve(),
-        prisma.chat.deleteMany({ where: { sessionId } }),
-        prisma.contact.deleteMany({ where: { sessionId } }),
-        prisma.message.deleteMany({ where: { sessionId } }),
-        prisma.groupMetadata.deleteMany({ where: { sessionId } }),
-        prisma.session.deleteMany({ where: { sessionId } }),
-      ]);
+      const tasks: Promise<unknown>[] = [logout ? socket.logout() : Promise.resolve()];
+      if (wipeData) {
+        tasks.push(
+          prisma.chat.deleteMany({ where: { sessionId } }),
+          prisma.contact.deleteMany({ where: { sessionId } }),
+          prisma.message.deleteMany({ where: { sessionId } }),
+          prisma.groupMetadata.deleteMany({ where: { sessionId } }),
+          prisma.session.deleteMany({ where: { sessionId } })
+        );
+      }
+      const [logoutResult] = await Promise.allSettled(tasks);
       if (logout) {
         logoutSucceeded = logoutResult.status === 'fulfilled';
         if (!logoutSucceeded) {
@@ -131,7 +141,17 @@ export async function createSession(options: createSessionOptions) {
       // isso quando a conexão cai sozinha (rede, etc) — só dá pra deslogar de
       // verdade enquanto o socket ainda está de pé (ver deleteSession/destroySession,
       // acionado pelo botão "Desconectar" com o device ainda conectado).
-      destroy(false);
+      //
+      // wipeData só quando o WhatsApp confirmou o logout de verdade (code
+      // 401/loggedOut). "doNotReconnect" sozinho é só "esgotamos as 5
+      // tentativas em 25s" (MAX_RECONNECT_RETRIES/RECONNECT_INTERVAL) — uma
+      // simples queda de rede/energia mais longa que isso já bastava pra
+      // apagar as credenciais e obrigar um QR code novo, mesmo com o
+      // aparelho continuando linkado de verdade no WhatsApp. Mantendo os
+      // dados, a sessão volta sozinha na próxima vez que alguém chamar
+      // createSession (reconexão automática no boot ou "escanear" no
+      // painel enquanto o device já tinha credencial válida).
+      destroy(false, code === DisconnectReason.loggedOut);
       return;
     }
 
