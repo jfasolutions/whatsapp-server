@@ -21,6 +21,13 @@ const SSEQRGenerations = new Map<string, number>();
 const RECONNECT_INTERVAL = Number(process.env.RECONNECT_INTERVAL || 0);
 const MAX_RECONNECT_RETRIES = Number(process.env.MAX_RECONNECT_RETRIES || 5);
 const SSE_MAX_QR_GENERATION = Number(process.env.SSE_MAX_QR_GENERATION || 5);
+// No boot, todas as sessões salvas reconectam de uma vez — com várias
+// sessões reais isso é uma rajada de handshakes simultâneos (WebSocket +
+// troca de chaves Signal) do mesmo IP, exatamente o padrão que a detecção
+// de abuso do WhatsApp vigia (visto em relatos de ban no GitHub do
+// Baileys). Espaçar o início de cada uma evita a rajada sem atrasar
+// perceptivelmente o boot como um todo.
+const BOOT_RECONNECT_STAGGER_MS = Number(process.env.BOOT_RECONNECT_STAGGER_MS || 2000);
 const SESSION_CONFIG_ID = 'session-config';
 
 export async function init() {
@@ -33,6 +40,7 @@ export async function init() {
   for (const { sessionId, data } of sessions) {
     const { readIncomingMessages, ...socketConfig } = JSON.parse(data);
     createSession({ sessionId, readIncomingMessages, socketConfig });
+    await delay(BOOT_RECONNECT_STAGGER_MS);
   }
 }
 
