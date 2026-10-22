@@ -11,6 +11,7 @@ import { DEFAULT_CONFIG, evaluate, initialState, type Action, type Health, type 
  *   WATCHDOG_URL            endereço do serviço (padrão: http://HOST:PORT do .env; 0.0.0.0 vira 127.0.0.1)
  *   WATCHDOG_INTERVAL_MS    intervalo entre verificações (padrão 60000)
  *   WATCHDOG_RESTART_CMD    comando que reinicia o serviço (padrão: "pm2 restart index")
+ *   WATCHDOG_FAILURES_BEFORE_RESTART  verificações seguidas sem resposta antes de reiniciar (padrão 5)
  *   WATCHDOG_WEBHOOK_URL    recebe POST JSON {text, level} a cada aviso (Slack/Discord/n8n...)
  *   WATCHDOG_TELEGRAM_BOT_TOKEN e WATCHDOG_TELEGRAM_CHAT_ID   aviso por Telegram
  */
@@ -21,7 +22,9 @@ const restartCmd = (process.env.WATCHDOG_RESTART_CMD || 'pm2 restart index').tri
 const webhookUrl = process.env.WATCHDOG_WEBHOOK_URL;
 const telegramToken = process.env.WATCHDOG_TELEGRAM_BOT_TOKEN;
 const telegramChat = process.env.WATCHDOG_TELEGRAM_CHAT_ID;
-const config: WatchConfig = { ...DEFAULT_CONFIG };
+// O serviço só responde depois de restaurar as sessões do boot (uma a cada BOOT_RECONNECT_STAGGER_MS, 2 s): com muitas sessões o
+// boot demora. 5 verificações (5 min) cobrem uns 150 sessões; ajuste se tiver mais, para o vigia não reiniciar durante o boot.
+const config: WatchConfig = { ...DEFAULT_CONFIG, failuresBeforeRestart: Number(process.env.WATCHDOG_FAILURES_BEFORE_RESTART || 5) };
 
 const log = (event: string, data: Record<string, unknown> = {}) => console.log(JSON.stringify({ at: new Date().toISOString(), event, ...data }));
 

@@ -121,3 +121,7 @@ arquivos de dezenas de MB em segundos.
 saía para qualquer sessão pareada, conectada ou não). Sessão pareada que está reconectando há menos de `STATUS_GRACE_MS` (padrão
 2 min) ainda conta como conectada, para quedas de segundos não virarem aviso de "desconectado" seguido de "conectado"; passado
 o prazo, vira `DISCONNECTED`. O estado verdadeiro está sempre em `state` (e em `GET /health`).
+
+**Boot e vigia.** O serviço só passa a responder depois de restaurar as sessões do boot (uma a cada `BOOT_RECONNECT_STAGGER_MS`, 2 s). Por
+isso o vigia só reinicia depois de `WATCHDOG_FAILURES_BEFORE_RESTART` (padrão 5) verificações seguidas sem resposta; com mais de ~150
+sessões, aumente esse valor.
