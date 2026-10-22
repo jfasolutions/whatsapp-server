@@ -5,14 +5,17 @@
  *   pm2 save                                    # lembra a lista depois de reiniciar a máquina
  *
  * O app do serviço continua se chamando "index" (o vigia reinicia por esse nome: WATCHDOG_RESTART_CMD).
- * O .env é lido pela própria aplicação (dotenv) a partir desta pasta.
+ * O serviço roda com a pasta de trabalho em dist/, como sempre rodou no Pi (o .env da raiz chega pelo Prisma, que o procura
+ * na raiz do projeto). O vigia usa a raiz, onde está o .env (dotenv).
  */
+const path = require('node:path');
+
 module.exports = {
   apps: [
     {
       name: 'index',
-      script: 'dist/index.js',
-      cwd: __dirname,
+      script: path.join(__dirname, 'dist/index.js'),
+      cwd: path.join(__dirname, 'dist'),
       // Em 14-15/10 o processo estourou a memória (heap ~1,7 GB) e caiu: reinicia antes disso, de forma limpa.
       max_memory_restart: '1G',
       node_args: '--max-old-space-size=1536',
@@ -24,7 +27,7 @@ module.exports = {
     },
     {
       name: 'sendall-watchdog',
-      script: 'dist/watchdog/index.js',
+      script: path.join(__dirname, 'dist/watchdog/index.js'),
       cwd: __dirname,
       max_memory_restart: '150M',
       autorestart: true,
