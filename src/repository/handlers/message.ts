@@ -87,7 +87,7 @@ export default function messageHandler(sessionId: string, event: BaileysEventEmi
         if (validMessages.length) {
           await tx.message.createMany({
             data: validMessages.map((message) => ({
-              ...transformPrisma(message),
+              ...transformPrisma(message, true, 'Message'),
               key: message.key as unknown as object,
               remoteJid: message.key.remoteJid!,
               id: message.key.id!,
@@ -126,7 +126,7 @@ export default function messageHandler(sessionId: string, event: BaileysEventEmi
         const jid = jidNormalizedUser(message.key.remoteJid);
 
         if (shouldPersist(message)) {
-          const data = transformPrisma(message);
+          const data = transformPrisma(message, true, 'Message');
           await prisma.message.upsert({
             select: { pkId: true },
             create: { ...data, remoteJid: jid, id: message.key.id, sessionId },
@@ -162,7 +162,7 @@ export default function messageHandler(sessionId: string, event: BaileysEventEmi
         // null explicitamente — precisamos mandar esse null pro updateMany,
         // senão o conteúdo antigo fica preso na linha.
         const result = await prisma.message.updateMany({
-          data: transformPrisma(update as Record<string, any>, false),
+          data: transformPrisma(update as Record<string, any>, false, 'Message'),
           where: { id: key.id!, remoteJid: key.remoteJid!, sessionId },
         });
         if (result.count === 0) {

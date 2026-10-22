@@ -5,6 +5,7 @@ import {
   getSession,
   getSessionStatus,
   listSessions,
+  reconnectSession,
   sessionExists,
 } from '../wa.js';
 
@@ -13,6 +14,20 @@ import { invalidateWebhookCache } from '../repository/handlers/message.js';
 
 export const list: RequestHandler = (req, res) => {
   res.status(200).json(listSessions());
+};
+
+/**
+ * POST /sessions/:sessionId/reconnect: recria o socket de uma sessão já pareada, com as credenciais salvas (sem QR).
+ * 200 já conectada, 202 reconexão iniciada, 404 sessão desconhecida, 409 sessão nunca pareada.
+ */
+export const reconnect: RequestHandler = async (req, res) => {
+  try {
+    const result = await reconnectSession(req.params.sessionId);
+    const code = result === 'not-found' ? 404 : result === 'unpaired' ? 409 : result === 'started' ? 202 : 200;
+    res.status(code).json({ result });
+  } catch (e) {
+    res.status(500).json({ error: 'Unable to reconnect session' });
+  }
 };
 
 export const find: RequestHandler = (req, res) =>

@@ -90,3 +90,29 @@ The API documentation is available online [here](https://documenter.getpostman.c
 ## Notice
 
 This project is intended for learning purpose only, don't use it for spamming or any activities that's prohibited by **WhatsApp**
+
+
+## Reconexão, saúde e vigia (Sendall)
+
+**Reconexão.** Sessão com aparelho vinculado reconecta sempre: espera `RECONNECT_INTERVAL` (5 s) e dobra a cada falha seguida
+até `RECONNECT_MAX_INTERVAL` (5 min); a espera volta ao início quando a conexão abre. Só desiste quando o WhatsApp encerra de
+verdade: logout (401, apaga as credenciais, precisa de QR novo), bloqueio (403) ou outra conexão assumindo a sessão (440). Sessão
+que nunca foi pareada (QR sem leitura) é descartada em vez de gerar QR sem parar, e não é restaurada no boot. A lógica está em
+`src/reconnect.ts` (decisão) e `src/supervisor.ts` (estado e agendamento), ambas com testes.
+
+**Saúde.** `GET /health` devolve, por sessão, `state` (`connected`, `connecting`, `reconnecting`, `disconnected`), `registered`,
+`attempts`, `connectedSince`, `nextRetryAt`, `lastDisconnect` e `dropReason`, mais `uptimeSec` e memória. `GET /sessions` traz os
+mesmos campos além de `id` e `status`. `POST /sessions/:sessionId/reconnect` recria o socket de uma sessão já pareada, sem QR
+(200 já conectada, 202 iniciada, 404 desconhecida, 409 nunca pareada).
+
+**Vigia.** `src/watchdog` consulta o `/health` a cada minuto e escala: sessão pareada fora por mais de 2 min, pede para reconectar
+(até 3 vezes); sem efeito, ou serviço sem responder 3 vezes, reinicia (`WATCHDOG_RESTART_CMD`, padrão `pm2 restart index`, com
+intervalo mínimo de 10 min e no máximo 3 por hora). Logout/bloqueio só geram aviso (exigem uma pessoa). Avisos por webhook
+(`WATCHDOG_WEBHOOK_URL`) e/ou Telegram; sem configurar, ficam só no log. Subir tudo no PM2: `npm run build && pm2 startOrReload
+ecosystem.config.cjs && pm2 save`. Fora do PM2 (systemd/container), rode `node dist/watchdog/index.js` e ajuste
+`WATCHDOG_RESTART_CMD`.
+
+**Logs.** Erros do Prisma/Baileys são resumidos (`src/log-utils.ts`): antes, um lote recusado despejava o conteúdo inteiro e gerava
+arquivos de dezenas de MB em segundos.
+
+**Testes.** `npm test` (gera o cliente do Prisma e roda o vitest).

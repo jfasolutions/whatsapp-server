@@ -8,6 +8,7 @@ import { toDataURL } from 'qrcode';
 import type { WebSocket } from 'ws';
 import { logger, prisma } from './shared.js';
 import { delay } from './utils.js';
+import { SessionSupervisor } from './supervisor.js';
 
 type Session = WASocket & {
   destroy: (logout?: boolean) => Promise<boolean>;
@@ -15,11 +16,14 @@ type Session = WASocket & {
 };
 
 const sessions = new Map<string, Session>();
-const retries = new Map<string, number>();
 const SSEQRGenerations = new Map<string, number>();
 
-const RECONNECT_INTERVAL = Number(process.env.RECONNECT_INTERVAL || 0);
-const MAX_RECONNECT_RETRIES = Number(process.env.MAX_RECONNECT_RETRIES || 5);
+// Reconexão: espera inicial RECONNECT_INTERVAL (5 s), dobrando a cada falha seguida até RECONNECT_MAX_INTERVAL (5 min), e
+// sem limite de tentativas para quem tem aparelho vinculado (ver reconnect.ts). Antes eram 5 tentativas e depois disso a
+// sessão era abandonada até alguém reiniciar o serviço (queda de rede/DNS de poucos minutos bastava).
+const RECONNECT_INTERVAL = Number(process.env.RECONNECT_INTERVAL || 5000);
+const RECONNECT_MAX_INTERVAL = Number(process.env.RECONNECT_MAX_INTERVAL || 300000);
+export const supervisor = new SessionSupervisor({ baseMs: RECONNECT_INTERVAL, maxMs: RECONNECT_MAX_INTERVAL });
 const SSE_MAX_QR_GENERATION = Number(process.env.SSE_MAX_QR_GENERATION || 5);
 // No boot, todas as sessões salvas reconectam de uma vez — com várias
 // sessões reais isso é uma rajada de handshakes simultâneos (WebSocket +
@@ -32,27 +36,41 @@ const SESSION_CONFIG_ID = 'session-config';
 
 export async function init() {
   await initStore({ prisma, logger });
-  const sessions = await prisma.session.findMany({
+  const saved = await prisma.session.findMany({
     select: { sessionId: true, data: true },
     where: { id: { startsWith: SESSION_CONFIG_ID } },
   });
 
-  for (const { sessionId, data } of sessions) {
+  for (const { sessionId, data } of saved) {
+    // Sessão que nunca foi pareada (QR não lido) não tem o que reconectar: recriá-la a cada boot só gerava QR sem parar.
+    if (!(await hasPairedDevice(sessionId))) {
+      logger.warn({ sessionId }, 'Sessão sem aparelho vinculado: não será restaurada (removida)');
+      await prisma.session.deleteMany({ where: { sessionId } });
+      continue;
+    }
     const { readIncomingMessages, ...socketConfig } = JSON.parse(data);
-    createSession({ sessionId, readIncomingMessages, socketConfig });
+    startSession({ sessionId, readIncomingMessages, socketConfig });
     await delay(BOOT_RECONNECT_STAGGER_MS);
   }
 }
 
-function shouldReconnect(sessionId: string) {
-  let attempts = retries.get(sessionId) ?? 0;
-
-  if (attempts < MAX_RECONNECT_RETRIES) {
-    attempts += 1;
-    retries.set(sessionId, attempts);
-    return true;
+/** A sessão tem aparelho vinculado (credenciais com `me`, gravadas depois do pareamento)? */
+async function hasPairedDevice(sessionId: string): Promise<boolean> {
+  const row = await prisma.session.findUnique({ select: { data: true }, where: { sessionId_id: { id: 'creds', sessionId } } });
+  if (!row) return false;
+  try {
+    return !!JSON.parse(row.data)?.me?.id;
+  } catch {
+    return false;
   }
-  return false;
+}
+
+/** createSession sem deixar a falha virar "unhandled rejection" (derrubava o processo): se não subir, tenta de novo. */
+function startSession(options: createSessionOptions) {
+  createSession(options).catch((e) => {
+    logger.error(e, 'createSession falhou; nova tentativa agendada');
+    supervisor.retryLater(options.sessionId, () => startSession(options));
+  });
 }
 
 type createSessionOptions = {
@@ -67,6 +85,17 @@ export async function createSession(options: createSessionOptions) {
   const { sessionId, res, SSE = false, readIncomingMessages = false, socketConfig } = options;
   const configID = `${SESSION_CONFIG_ID}-${sessionId}`;
   // Dynamically import baileys runtime helpers to avoid require() of ESM module
+  // Novo socket: cancela reconexão pendente e invalida o anterior (os eventos dele passam a ser ignorados).
+  const token = supervisor.begin(sessionId);
+  const previous = sessions.get(sessionId);
+  if (previous) {
+    try {
+      previous.store?.unlisten();
+      (previous as any).end?.(undefined);
+    } catch {
+      // socket anterior já estava fechado
+    }
+  }
   const baileys = await import('@whiskeysockets/baileys');
   // makeWASocket may be the default export
   // cast to any to avoid circular type issues at runtime
@@ -124,49 +153,47 @@ export async function createSession(options: createSessionOptions) {
     return logoutSucceeded;
   };
 
-  const handleConnectionClose = () => {
-    const code = (connectionState.lastDisconnect?.error as Boom)?.output?.statusCode;
-    const restartRequired = code === DisconnectReason.restartRequired;
-    const doNotReconnect = !shouldReconnect(sessionId);
-    // eslint-disable-next-line no-console
-    console.log(`handleConnectionClose sessionId=${sessionId} code=${code} restartRequired=${restartRequired} doNotReconnect=${doNotReconnect}`);
-    // print lastDisconnect for debugging
-    // eslint-disable-next-line no-console
-    console.log('lastDisconnect:', connectionState.lastDisconnect);
-    logger.info({ sessionId, code, restartRequired, doNotReconnect }, 'Connection closed');
+  const isPaired = () => !!(state.creds as any)?.me?.id;
 
-    if (code === DisconnectReason.loggedOut || doNotReconnect) {
+  const handleConnectionClose = () => {
+    const lastError = connectionState.lastDisconnect?.error as Boom | undefined;
+    const code = lastError?.output?.statusCode;
+    const decision = supervisor.onClose(
+      sessionId,
+      token,
+      { code, reason: lastError?.message, registered: isPaired() },
+      () => startSession(options)
+    );
+    // Evento de um socket que já foi trocado por outro: ignora (senão cada troca disparava outra reconexão).
+    if (!decision) return;
+
+    const detail =
+      decision.action === 'retry'
+        ? ` attempt=${decision.attempt} delayMs=${decision.delayMs}`
+        : decision.action === 'drop'
+        ? ` drop=${decision.reason} wipe=${decision.wipe}`
+        : '';
+    // eslint-disable-next-line no-console
+    console.log(`handleConnectionClose sessionId=${sessionId} code=${code} action=${decision.action}${detail} reason="${lastError?.message ?? ''}"`);
+    logger.info({ sessionId, code, action: decision.action }, 'Connection closed');
+
+    if (decision.action === 'drop') {
       if (res) {
         !SSE && !res.headersSent && res.status(500).json({ error: 'Unable to create session' });
         res.end();
       }
-      // A conexão já fechou nesse ponto (é por isso que handleConnectionClose
-      // está rodando) — chamar socket.logout() aqui sempre falha com "Connection
-      // Closed" (confirmado em produção), porque o logout precisa de um socket
-      // vivo pra mandar o frame pro WhatsApp. Resultado real: a sessão local é
-      // limpa mas o telefone nunca é avisado, e o dispositivo linkado fica "preso"
-      // lá até o próprio WhatsApp expirar por inatividade. Não tem como evitar
-      // isso quando a conexão cai sozinha (rede, etc) — só dá pra deslogar de
-      // verdade enquanto o socket ainda está de pé (ver deleteSession/destroySession,
-      // acionado pelo botão "Desconectar" com o device ainda conectado).
-      //
-      // wipeData só quando o WhatsApp confirmou o logout de verdade (code
-      // 401/loggedOut). "doNotReconnect" sozinho é só "esgotamos as 5
-      // tentativas em 25s" (MAX_RECONNECT_RETRIES/RECONNECT_INTERVAL) — uma
-      // simples queda de rede/energia mais longa que isso já bastava pra
-      // apagar as credenciais e obrigar um QR code novo, mesmo com o
-      // aparelho continuando linkado de verdade no WhatsApp. Mantendo os
-      // dados, a sessão volta sozinha na próxima vez que alguém chamar
-      // createSession (reconexão automática no boot ou "escanear" no
-      // painel enquanto o device já tinha credencial válida).
-      destroy(false, code === DisconnectReason.loggedOut);
+      // A conexão já fechou nesse ponto: socket.logout() aqui sempre falharia ("Connection Closed"), então o WhatsApp
+      // não é avisado — só dá para deslogar de verdade com o socket de pé (botão "Desconectar", ver deleteSession).
+      // As credenciais só são apagadas quando já não valem (logout confirmado pelo WhatsApp, ou sessão que nunca foi
+      // pareada). Banimento/substituição e quedas de rede mantêm as credenciais.
+      destroy(false, decision.wipe);
       return;
     }
 
-    if (!restartRequired) {
-      logger.info({ attempts: retries.get(sessionId) ?? 1, sessionId }, 'Reconnecting...');
+    if (decision.action === 'retry') {
+      logger.info({ attempts: decision.attempt, delayMs: decision.delayMs, sessionId }, 'Reconnecting...');
     }
-    setTimeout(() => createSession(options), restartRequired ? 0 : RECONNECT_INTERVAL);
+    // A nova tentativa já foi agendada pelo supervisor (recria o socket com as mesmas opções).
   };
 
   const handleNormalConnectionUpdate = async () => {
@@ -223,6 +250,7 @@ export async function createSession(options: createSessionOptions) {
   const handleConnectionUpdate = SSE ? handleSSEConnectionUpdate : handleNormalConnectionUpdate;
   const { state, saveCreds } = await useSession(sessionId);
   logger.info({ sessionId, hasCreds: !!state?.creds }, 'Loaded session state');
+  supervisor.markRegistered(sessionId, token, !!(state.creds as any)?.me?.id);
 
   // Ensure user-provided socketConfig cannot force QR printing in terminal
   const finalSocketConfig = { ...(socketConfig || {}) };
@@ -265,11 +293,13 @@ export async function createSession(options: createSessionOptions) {
 
   socket.ev.on('creds.update', saveCreds);
   socket.ev.on('connection.update', (update: any) => {
+    // Socket antigo (já trocado): ignora.
+    if (!supervisor.isCurrent(sessionId, token)) return;
     connectionState = update;
     const { connection } = update;
 
     if (connection === 'open') {
-      retries.delete(sessionId);
+      supervisor.onOpen(sessionId, token);
       SSEQRGenerations.delete(sessionId);
     }
     if (connection === 'close') handleConnectionClose();
@@ -305,11 +335,60 @@ export function getSessionStatus(session: Session) {
   return status;
 }
 
+function sessionDetail(id: string) {
+  const info = supervisor.info(id);
+  return info
+    ? {
+        state: info.state,
+        registered: info.registered,
+        attempts: info.attempts,
+        connectedSince: info.connectedSince,
+        nextRetryAt: info.nextRetryAt,
+        lastDisconnect: info.lastDisconnect,
+        dropReason: info.dropReason,
+      }
+    : {};
+}
+
 export function listSessions() {
+  // Campos novos além de id/status (compatível com quem já consome): `state` diz se está conectada, reconectando ou desistida.
   return Array.from(sessions.entries()).map(([id, session]) => ({
     id,
     status: getSessionStatus(session),
+    ...sessionDetail(id),
   }));
+}
+
+/** Resumo para monitoramento (GET /health): o serviço está de pé e, por sessão, se o aparelho está conectado. */
+export function getHealth() {
+  const infos = supervisor.all();
+  const mem = process.memoryUsage();
+  return {
+    status: infos.every((i) => !i.registered || i.state === 'connected') ? 'ok' : 'degraded',
+    uptimeSec: Math.round(process.uptime()),
+    heapUsedMb: Math.round(mem.heapUsed / 1048576),
+    rssMb: Math.round(mem.rss / 1048576),
+    sessions: infos.map((i) => ({ id: i.sessionId, ...sessionDetail(i.sessionId) })),
+  };
+}
+
+/**
+ * Força a reconexão de uma sessão que já foi pareada (usado pelo vigia e pelo painel): recria o socket com as
+ * credenciais salvas, sem pedir QR. Não faz nada se ela já está conectada.
+ */
+export async function reconnectSession(sessionId: string): Promise<'connected' | 'started' | 'not-found' | 'unpaired'> {
+  if (supervisor.info(sessionId)?.state === 'connected') return 'connected';
+
+  const saved = await prisma.session.findUnique({
+    select: { data: true },
+    where: { sessionId_id: { id: `${SESSION_CONFIG_ID}-${sessionId}`, sessionId } },
+  });
+  if (!saved) return 'not-found';
+  if (!(await hasPairedDevice(sessionId))) return 'unpaired';
+
+  const { readIncomingMessages, ...socketConfig } = JSON.parse(saved.data);
+  startSession({ sessionId, readIncomingMessages, socketConfig });
+  return 'started';
 }
 
 export function getSession(sessionId: string) {
@@ -319,7 +398,9 @@ export function getSession(sessionId: string) {
 export async function deleteSession(sessionId: string): Promise<boolean> {
   const session = sessions.get(sessionId);
   if (!session) return false;
-  return session.destroy();
+  const loggedOut = await session.destroy();
+  supervisor.forget(sessionId);
+  return loggedOut;
 }
 
 export function sessionExists(sessionId: string) {

@@ -21,7 +21,7 @@ export default function chatHandler(sessionId: string, event: BaileysEventEmitte
 
         const toCreate = chats
           .filter((c) => typeof c.id === 'string' && c.id && !existingIds.includes(c.id))
-          .map((c) => ({ ...transformPrisma(c), id: c.id as string, sessionId }));
+          .map((c) => ({ ...transformPrisma(c, true, 'Chat'), id: c.id as string, sessionId }));
 
         const chatsAdded = toCreate.length ? (await tx.chat.createMany({ data: toCreate })).count : 0;
 
@@ -39,7 +39,7 @@ export default function chatHandler(sessionId: string, event: BaileysEventEmitte
       // eram reportados. Promise.all garante que toda falha caia no catch.
       await Promise.all(
         chats
-          .map((c) => transformPrisma(c))
+          .map((c) => transformPrisma(c, true, 'Chat'))
           .filter((data) => typeof data.id === 'string' && data.id)
           .map((data) =>
             prisma.chat.upsert({
@@ -58,7 +58,7 @@ export default function chatHandler(sessionId: string, event: BaileysEventEmitte
   const update: BaileysEventHandler<'chats.update'> = async (updates) => {
     for (const update of updates) {
       try {
-        const data = transformPrisma(update);
+        const data = transformPrisma(update, true, 'Chat');
         await prisma.chat.update({
           select: { pkId: true },
           data: {

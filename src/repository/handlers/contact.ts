@@ -24,7 +24,7 @@ export default function contactHandler(sessionId: string, event: BaileysEventEmi
       ).map((c) => c.id);
 
       const upsertPromises = contacts
-        .map((c) => transformPrisma(c))
+        .map((c) => transformPrisma(c, true, 'Contact'))
         .map((data) =>
           prisma.contact.upsert({
             select: { pkId: true },
@@ -54,7 +54,7 @@ export default function contactHandler(sessionId: string, event: BaileysEventEmi
     try {
       await Promise.all(
         contacts
-          .map((c) => transformPrisma(c))
+          .map((c) => transformPrisma(c, true, 'Contact'))
           .map((data) =>
             prisma.contact.upsert({
               select: { pkId: true },
@@ -74,7 +74,7 @@ export default function contactHandler(sessionId: string, event: BaileysEventEmi
       try {
         await prisma.contact.update({
           select: { pkId: true },
-          data: transformPrisma(update),
+          data: transformPrisma(update, true, 'Contact'),
           where: { sessionId_id: { id: update.id!, sessionId } },
         });
       } catch (e) {
