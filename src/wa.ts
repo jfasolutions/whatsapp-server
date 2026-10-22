@@ -5,12 +5,12 @@ import { initStore, Store, useSession } from './repository/index.js';
 //import { useSession } from '@f3lpz/baileys-store';
 import type { Response } from 'express';
 import { toDataURL } from 'qrcode';
-import type { WebSocket } from 'ws';
 import { logger, prisma } from './shared.js';
 import { delay } from './utils.js';
-import { SessionSupervisor } from './supervisor.js';
+import { reportedStatus, SessionSupervisor, wsStatusOf } from './supervisor.js';
 
 type Session = WASocket & {
+  sessionId: string;
   destroy: (logout?: boolean) => Promise<boolean>;
   store: Store;
 };
@@ -23,6 +23,8 @@ const SSEQRGenerations = new Map<string, number>();
 // sessão era abandonada até alguém reiniciar o serviço (queda de rede/DNS de poucos minutos bastava).
 const RECONNECT_INTERVAL = Number(process.env.RECONNECT_INTERVAL || 5000);
 const RECONNECT_MAX_INTERVAL = Number(process.env.RECONNECT_MAX_INTERVAL || 300000);
+// Tempo que uma sessão pareada, reconectando, ainda é reportada como conectada (oscilações curtas não viram aviso).
+const STATUS_GRACE_MS = Number(process.env.STATUS_GRACE_MS || 120000);
 export const supervisor = new SessionSupervisor({ baseMs: RECONNECT_INTERVAL, maxMs: RECONNECT_MAX_INTERVAL });
 const SSE_MAX_QR_GENERATION = Number(process.env.SSE_MAX_QR_GENERATION || 5);
 // No boot, todas as sessões salvas reconectam de uma vez — com várias
@@ -289,7 +291,7 @@ export async function createSession(options: createSessionOptions) {
   logger.info({ sessionId }, 'Socket created');
 
   const store = new Store(sessionId, socket.ev);
-  sessions.set(sessionId, { ...socket, destroy, store });
+  sessions.set(sessionId, { ...socket, sessionId, destroy, store });
 
   socket.ev.on('creds.update', saveCreds);
   socket.ev.on('connection.update', (update: any) => {
@@ -329,10 +331,7 @@ export async function createSession(options: createSessionOptions) {
 }
 
 export function getSessionStatus(session: Session) {
-  const state = ['CONNECTING', 'CONNECTED', 'DISCONNECTING', 'DISCONNECTED'];
-  let status = state[(session.ws as unknown as WebSocket).readyState];
-  status = session.user ? 'AUTHENTICATED' : status;
-  return status;
+  return reportedStatus(supervisor.info(session.sessionId), wsStatusOf(session.ws), Date.now(), STATUS_GRACE_MS);
 }
 
 function sessionDetail(id: string) {
@@ -344,6 +343,7 @@ function sessionDetail(id: string) {
         attempts: info.attempts,
         connectedSince: info.connectedSince,
         nextRetryAt: info.nextRetryAt,
+        downSince: info.downSince,
         lastDisconnect: info.lastDisconnect,
         dropReason: info.dropReason,
       }

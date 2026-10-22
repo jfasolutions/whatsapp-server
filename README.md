@@ -116,3 +116,8 @@ ecosystem.config.cjs && pm2 save`. Fora do PM2 (systemd/container), rode `node d
 arquivos de dezenas de MB em segundos.
 
 **Testes.** `npm test` (gera o cliente do Prisma e roda o vitest).
+
+**Status reportado ao whats-api.** `GET /sessions` e `GET /sessions/:id/status` devolvem `AUTHENTICATED` só com a conexão aberta (antes
+saía para qualquer sessão pareada, conectada ou não). Sessão pareada que está reconectando há menos de `STATUS_GRACE_MS` (padrão
+2 min) ainda conta como conectada, para quedas de segundos não virarem aviso de "desconectado" seguido de "conectado"; passado
+o prazo, vira `DISCONNECTED`. O estado verdadeiro está sempre em `state` (e em `GET /health`).

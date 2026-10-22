@@ -20,6 +20,8 @@ export interface SessionInfo {
   connectedSince: number | null;
   lastConnectedAt: number | null;
   nextRetryAt: number | null;
+  /** Desde quando a sessão não está conectada (null enquanto conectada). Base da tolerância do status reportado. */
+  downSince: number | null;
   lastDisconnect: { code?: number; reason?: string; at: number } | null;
   /** Preenchido quando o serviço desistiu da sessão (state = disconnected). */
   dropReason: DropReason | null;
@@ -38,6 +40,38 @@ export interface CloseEvent {
   code?: number;
   reason?: string;
   registered: boolean;
+}
+
+/**
+ * Estado do WebSocket como texto. O Baileys 7 não expõe `readyState` (usa isOpen/isConnecting/isClosing/isClosed); com
+ * `readyState` numérico (versões antigas) também funciona. Sempre devolve um valor válido, nunca undefined.
+ */
+export function wsStatusOf(ws: unknown): 'CONNECTING' | 'CONNECTED' | 'DISCONNECTING' | 'DISCONNECTED' {
+  const w = (ws ?? {}) as { isOpen?: boolean; isConnecting?: boolean; isClosing?: boolean; readyState?: number };
+  if (typeof w.readyState === 'number') return (['CONNECTING', 'CONNECTED', 'DISCONNECTING', 'DISCONNECTED'] as const)[w.readyState] ?? 'DISCONNECTED';
+  if (w.isOpen) return 'CONNECTED';
+  if (w.isConnecting) return 'CONNECTING';
+  if (w.isClosing) return 'DISCONNECTING';
+  return 'DISCONNECTED';
+}
+
+/**
+ * Status que o whats-api lê em GET /sessions e /sessions/:id/status (só `AUTHENTICATED` vale como conectado; qualquer
+ * outro valor, ou 404, vira "desconectado" lá e dispara o aviso ao dono).
+ *
+ * Antes, `AUTHENTICATED` saía sempre que a sessão tinha usuário nas credenciais, ou seja, para toda sessão já pareada, estando
+ * a conexão aberta ou não: o status mentia para quem tinha caído sem estar na lista. Agora só vale com a conexão aberta.
+ *
+ * Tolerância (`graceMs`): uma sessão pareada que está reconectando há menos que isso ainda é reportada como conectada.
+ * Queda e volta em segundos (comum: "Connection Terminated") não deve virar aviso "desconectado" seguido de "conectado".
+ * Passado o prazo, é desconectada de verdade. `wsStatus`: estado do WebSocket (CONNECTING/CONNECTED/DISCONNECTING/DISCONNECTED).
+ */
+export function reportedStatus(info: SessionInfo | undefined, wsStatus: string, now: number, graceMs: number): string {
+  if (info?.state === 'connected') return 'AUTHENTICATED';
+  if (info?.registered && (info.state === 'connecting' || info.state === 'reconnecting') && info.downSince !== null && now - info.downSince < graceMs) {
+    return 'AUTHENTICATED';
+  }
+  return wsStatus === 'AUTHENTICATED' ? 'DISCONNECTED' : wsStatus;
 }
 
 export class SessionSupervisor {
@@ -75,6 +109,8 @@ export class SessionSupervisor {
       connectedSince: null,
       lastConnectedAt: prev?.lastConnectedAt ?? null,
       nextRetryAt: null,
+      // Já estava fora do ar (reconectando): a contagem continua; sessão nova começa a contar agora.
+      downSince: prev?.state === 'connected' ? this.now() : prev?.downSince ?? this.now(),
       lastDisconnect: prev?.lastDisconnect ?? null,
       dropReason: null,
     });
@@ -112,6 +148,7 @@ export class SessionSupervisor {
     info.connectedSince = this.now();
     info.lastConnectedAt = info.connectedSince;
     info.nextRetryAt = null;
+    info.downSince = null;
     info.dropReason = null;
     return true;
   }
@@ -126,6 +163,7 @@ export class SessionSupervisor {
 
     info.registered = event.registered;
     info.connectedSince = null;
+    info.downSince ??= this.now();
     info.lastDisconnect = { code: event.code, reason: event.reason, at: this.now() };
 
     const decision = decideClose({

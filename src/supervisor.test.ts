@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { CLOSE } from './reconnect.js';
-import { SessionSupervisor } from './supervisor.js';
+import { reportedStatus, SessionSupervisor, wsStatusOf, type SessionInfo } from './supervisor.js';
 
 /** Relógio e timers falsos: `advance(ms)` dispara o que venceu. */
 function fakeClock() {
@@ -195,5 +195,82 @@ describe('reconexão das sessões', () => {
     sup.onClose('s1', token, { code: CLOSE.timedOut, reason: 'getaddrinfo EAI_AGAIN web.whatsapp.com', registered: true }, () => {});
 
     expect(sup.info('s1')?.lastDisconnect).toEqual({ code: 408, reason: 'getaddrinfo EAI_AGAIN web.whatsapp.com', at: clock.now() });
+  });
+});
+
+describe('status reportado ao whats-api (só AUTHENTICATED conta como conectado)', () => {
+  const info = (over: Partial<SessionInfo> = {}): SessionInfo => ({
+    sessionId: 's1', state: 'connected', registered: true, attempts: 0, connectedSince: 1, lastConnectedAt: 1, nextRetryAt: null, downSince: null, lastDisconnect: null, dropReason: null, ...over,
+  });
+  const GRACE = 120_000;
+  const NOW = 10_000_000;
+
+  it('conectada de verdade: AUTHENTICATED', () => {
+    expect(reportedStatus(info(), 'CONNECTED', NOW, GRACE)).toBe('AUTHENTICATED');
+  });
+
+  it('REGRESSÃO: sessão pareada que nunca conectou (sem rede) NÃO é mais AUTHENTICATED depois do prazo', () => {
+    const fora = info({ state: 'reconnecting', downSince: NOW - GRACE - 1, connectedSince: null });
+    expect(reportedStatus(fora, 'DISCONNECTED', NOW, GRACE)).toBe('DISCONNECTED');
+    expect(reportedStatus(info({ state: 'connecting', downSince: NOW - 3 * GRACE }), 'CONNECTING', NOW, GRACE)).toBe('CONNECTING');
+  });
+
+  it('oscilação curta (reconectando há menos de 2 min) ainda conta como conectada: não vira aviso de desconectado', () => {
+    expect(reportedStatus(info({ state: 'reconnecting', downSince: NOW - 20_000 }), 'DISCONNECTED', NOW, GRACE)).toBe('AUTHENTICATED');
+    expect(reportedStatus(info({ state: 'connecting', downSince: NOW - 2_000 }), 'CONNECTING', NOW, GRACE)).toBe('AUTHENTICATED');
+  });
+
+  it('sessão que perdeu o vínculo (logout) é desconectada na hora, sem tolerância', () => {
+    expect(reportedStatus(info({ state: 'disconnected', downSince: NOW - 1_000, dropReason: 'logged-out' }), 'DISCONNECTED', NOW, GRACE)).toBe('DISCONNECTED');
+  });
+
+  it('sessão nova esperando QR (não pareada) mostra o estado do WebSocket, nunca AUTHENTICATED', () => {
+    expect(reportedStatus(info({ state: 'connecting', registered: false, downSince: NOW - 1_000 }), 'CONNECTED', NOW, GRACE)).toBe('CONNECTED');
+  });
+
+  it('sem informação do supervisor: nunca afirma AUTHENTICATED por conta própria', () => {
+    expect(reportedStatus(undefined, 'CONNECTED', NOW, GRACE)).toBe('CONNECTED');
+    expect(reportedStatus(undefined, 'AUTHENTICATED', NOW, GRACE)).toBe('DISCONNECTED');
+  });
+});
+
+describe('desde quando a sessão está fora (downSince)', () => {
+  it('começa na 1ª queda, não se renova a cada nova tentativa e zera ao conectar', () => {
+    const { clock, sup } = make();
+    let token = sup.begin('s1', true);
+    sup.onOpen('s1', token);
+    expect(sup.info('s1')?.downSince).toBeNull();
+
+    const start = clock.now();
+    for (let i = 0; i < 3; i++) {
+      sup.onClose('s1', token, { code: CLOSE.timedOut, registered: true }, () => {
+        token = sup.begin('s1');
+      });
+      clock.advance(20_000);
+    }
+    expect(sup.info('s1')?.downSince).toBe(start); // continua contando desde a primeira queda
+
+    sup.onOpen('s1', token);
+    expect(sup.info('s1')?.downSince).toBeNull();
+  });
+
+  it('sessão nova (boot) começa a contar na criação', () => {
+    const { clock, sup } = make();
+    sup.begin('s1', true);
+    expect(sup.info('s1')?.downSince).toBe(clock.now());
+  });
+});
+
+describe('estado do WebSocket', () => {
+  it('Baileys 7 (isOpen/isConnecting/isClosing) e versões antigas (readyState) viram sempre um texto válido', () => {
+    expect(wsStatusOf({ isOpen: true })).toBe('CONNECTED');
+    expect(wsStatusOf({ isConnecting: true })).toBe('CONNECTING');
+    expect(wsStatusOf({ isClosing: true })).toBe('DISCONNECTING');
+    expect(wsStatusOf({ isOpen: false, isConnecting: false })).toBe('DISCONNECTED');
+    expect(wsStatusOf({ readyState: 1 })).toBe('CONNECTED');
+    expect(wsStatusOf({ readyState: 3 })).toBe('DISCONNECTED');
+    expect(wsStatusOf({ readyState: 99 })).toBe('DISCONNECTED');
+    expect(wsStatusOf(undefined)).toBe('DISCONNECTED');
+    expect(wsStatusOf(null)).toBe('DISCONNECTED');
   });
 });
