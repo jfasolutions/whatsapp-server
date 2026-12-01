@@ -36,6 +36,40 @@ const SSE_MAX_QR_GENERATION = Number(process.env.SSE_MAX_QR_GENERATION || 5);
 const BOOT_RECONNECT_STAGGER_MS = Number(process.env.BOOT_RECONNECT_STAGGER_MS || 2000);
 const SESSION_CONFIG_ID = 'session-config';
 
+// Versão do WhatsApp Web que o socket informa ao conectar. O WhatsApp recusa (code 405 "Connection Failure") versões
+// antigas. `fetchLatestBaileysVersion` lê um JSON do repositório do Baileys, que atrasa: em 01/12/2026 ele ainda trazia
+// 2.3000.1043857760 e TODAS as sessões passaram a falhar com 405. `fetchLatestWaWebVersion` lê a versão que o próprio
+// web.whatsapp.com serve agora. Guardada por 6 h (uma consulta por sessão no boot seria desperdício) e, se a consulta
+// falhar, usa a última boa e por fim a do repositório do Baileys.
+const WA_VERSION_TTL_MS = Number(process.env.WA_VERSION_TTL_MS || 6 * 60 * 60 * 1000);
+let waVersionCache: { version: [number, number, number]; at: number } | null = null;
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function resolveWaVersion(baileys: any): Promise<[number, number, number]> {
+  if (waVersionCache && Date.now() - waVersionCache.at < WA_VERSION_TTL_MS) {
+    return waVersionCache.version;
+  }
+  for (const fn of ['fetchLatestWaWebVersion', 'fetchLatestBaileysVersion']) {
+    try {
+      const res = await baileys[fn]?.();
+      // `isLatest: false` = a consulta falhou e o Baileys devolveu a versão embutida: tenta a próxima fonte.
+      if (res?.version?.length === 3 && res.isLatest !== false) {
+        waVersionCache = { version: res.version, at: Date.now() };
+        if (fn !== 'fetchLatestWaWebVersion') {
+          logger.warn({ fn, version: res.version }, 'Versão do WhatsApp Web veio da fonte reserva');
+        }
+        return waVersionCache.version;
+      }
+    } catch (err) {
+      logger.warn({ err, fn }, 'Falha ao consultar a versão do WhatsApp Web');
+    }
+  }
+  if (waVersionCache) {
+    return waVersionCache.version; // vencida, mas melhor que nada
+  }
+  return (await baileys.fetchLatestBaileysVersion()).version;
+}
+
 export async function init() {
   await initStore({ prisma, logger });
   const saved = await prisma.session.findMany({
@@ -103,9 +137,8 @@ export async function createSession(options: createSessionOptions) {
   // cast to any to avoid circular type issues at runtime
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const makeWASocket: any = baileys.default ?? (baileys as any).makeWASocket;
-  const { Browsers, DisconnectReason, isJidBroadcast, makeCacheableSignalKeyStore, fetchLatestBaileysVersion, getUrlInfo } =
-    baileys as any;
-  const { version } = await fetchLatestBaileysVersion();
+  const { Browsers, DisconnectReason, isJidBroadcast, makeCacheableSignalKeyStore, getUrlInfo } = baileys as any;
+  const version = await resolveWaVersion(baileys);
   let connectionState: Partial<ConnectionState> = { connection: 'close' };
   // immediate console log to ensure we always see when a session creation starts
   // eslint-disable-next-line no-console
