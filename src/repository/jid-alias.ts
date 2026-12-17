@@ -1,0 +1,73 @@
+import type { PrismaClient } from '@prisma/client';
+
+/**
+ * O mesmo contato tem dois endereços no WhatsApp: o número (`...@s.whatsapp.net`) e o LID (`...@lid`). A mensagem é gravada
+ * com o endereço usado no envio, mas a confirmação e o pedido de reenvio costumam chegar com o outro. O Baileys guarda o
+ * par nas chaves da sessão (`lid-mapping-<número>` e `lid-mapping-<lid>_reverse`).
+ */
+type Db = Pick<PrismaClient, 'session' | 'message'>;
+
+const PN = '@s.whatsapp.net';
+const LID = '@lid';
+
+/** O outro endereço do contato, ou null (grupo, transmissão ou par desconhecido). */
+export async function alternateJid(db: Db, sessionId: string, jid: string): Promise<string | null> {
+  const isLid = jid.endsWith(LID);
+  if (!isLid && !jid.endsWith(PN)) return null;
+
+  const user = jid.split('@')[0].split(':')[0];
+  const row = await db.session.findUnique({
+    select: { data: true },
+    where: { sessionId_id: { sessionId, id: isLid ? `lid-mapping-${user}_reverse` : `lid-mapping-${user}` } },
+  });
+  if (!row) return null;
+
+  const other = JSON.parse(row.data);
+  return typeof other === 'string' && other ? `${other}${isLid ? PN : LID}` : null;
+}
+
+/** Roda a busca com o endereço recebido; sem resultado, repete com o outro endereço do mesmo contato. */
+async function withAlternate<T>(
+  db: Db,
+  sessionId: string,
+  jid: string,
+  run: (jid: string) => Promise<T>,
+  found: (result: T) => boolean
+): Promise<T> {
+  const result = await run(jid);
+  if (found(result)) return result;
+
+  const other = await alternateJid(db, sessionId, jid);
+  return other ? run(other) : result;
+}
+
+/** Conteúdo de uma mensagem guardada (o Baileys pede para reenviar quando o destinatário não conseguiu abrir). */
+export async function findStoredMessage(db: Db, sessionId: string, key: { remoteJid?: string | null; id?: string | null }) {
+  if (!key.remoteJid || !key.id) return undefined;
+  const id = key.id;
+  const row = await withAlternate(
+    db,
+    sessionId,
+    key.remoteJid,
+    (remoteJid) => db.message.findFirst({ where: { remoteJid, id, sessionId } }),
+    (r) => r !== null
+  );
+  return row?.message ?? undefined;
+}
+
+/** Atualiza a mensagem guardada; devolve quantas linhas mudaram. */
+export async function updateStoredMessage(
+  db: Db,
+  sessionId: string,
+  key: { remoteJid?: string | null; id?: string | null },
+  data: Record<string, any>
+): Promise<number> {
+  const result = await withAlternate(
+    db,
+    sessionId,
+    key.remoteJid!,
+    (remoteJid) => db.message.updateMany({ data, where: { id: key.id!, remoteJid, sessionId } }),
+    (r) => r.count > 0
+  );
+  return result.count;
+}

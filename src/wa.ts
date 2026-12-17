@@ -2,6 +2,7 @@ import type { ConnectionState, proto, SocketConfig, WASocket } from '@whiskeysoc
 // Use dynamic import for runtime values from baileys (ESM-only) inside createSession
 import type { Boom } from '@hapi/boom';
 import { initStore, Store, useSession } from './repository/index.js';
+import { findStoredMessage } from './repository/jid-alias.js';
 //import { useSession } from '@f3lpz/baileys-store';
 import type { Response } from 'express';
 import { toDataURL } from 'qrcode';
@@ -315,10 +316,8 @@ export async function createSession(options: createSessionOptions) {
   logger,
   shouldIgnoreJid: (jid: string) => isJidBroadcast(jid),
   getMessage: async (key: any) => {
-      const data = await prisma.message.findFirst({
-        where: { remoteJid: key.remoteJid!, id: key.id!, sessionId },
-      });
-      return (data?.message || undefined) as proto.IMessage | undefined;
+      // Pedido de reenvio: sem achar a mensagem, o destinatário fica preso em "Aguardando mensagem".
+      return (await findStoredMessage(prisma, sessionId, key)) as proto.IMessage | undefined;
     },
   });
   logger.info({ sessionId }, 'Socket created');

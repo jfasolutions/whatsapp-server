@@ -8,6 +8,7 @@ import type {
 import { useLogger, usePrisma } from '../shared.js';
 import type { BaileysEventHandler } from '../types.js';
 import { transformPrisma } from '../utils.js';
+import { updateStoredMessage } from '../jid-alias.js';
 import axios from 'axios';
 
 const getKeyAuthor = (key: WAMessageKey | undefined | null) =>
@@ -161,11 +162,14 @@ export default function messageHandler(sessionId: string, event: BaileysEventEmi
         // removeNullable=false: um update de revogação zera `message` pra
         // null explicitamente — precisamos mandar esse null pro updateMany,
         // senão o conteúdo antigo fica preso na linha.
-        const result = await prisma.message.updateMany({
-          data: transformPrisma(update as Record<string, any>, false, 'Message'),
-          where: { id: key.id!, remoteJid: key.remoteJid!, sessionId },
-        });
-        if (result.count === 0) {
+        // A confirmação pode vir com o LID do contato e a mensagem estar gravada com o número (ver jid-alias).
+        const count = await updateStoredMessage(
+          prisma,
+          sessionId,
+          key,
+          transformPrisma(update as Record<string, any>, false, 'Message')
+        );
+        if (count === 0) {
           logger.info({ update }, 'Got update for non existent message');
         }
 

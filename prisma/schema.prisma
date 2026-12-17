@@ -158,7 +158,8 @@ model Session {
   pkId      BigInt    @id @default(autoincrement())
   sessionId String @db.VarChar(128)
   id        String @db.VarChar(255)
-  data      String @db.Text
+  /// Chaves da sessão: as de grupo (sender-key) passam de 64 KB, o limite do TEXT.
+  data      String @db.MediumText
 
   @@unique([sessionId, id], map: "unique_id_per_session_id")
   @@index([sessionId])

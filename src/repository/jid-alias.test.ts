@@ -1,0 +1,83 @@
+import { EventEmitter } from 'node:events';
+import { beforeEach, describe, expect, it } from 'vitest';
+import messageHandler from './handlers/message.js';
+import { alternateJid, findStoredMessage, updateStoredMessage } from './jid-alias.js';
+import { setLogger, setPrisma } from './shared.js';
+
+const PN = '5531999990000@s.whatsapp.net';
+const LID = '117669403594807@lid';
+
+/** Banco em memória com o mínimo que o código usa. */
+function fakeDb() {
+  const messages = [
+    { sessionId: 's1', remoteJid: PN, id: 'A', status: 1, message: { conversation: 'oi' } },
+    { sessionId: 's2', remoteJid: PN, id: 'A', status: 1, message: { conversation: 'outra sessão' } },
+    { sessionId: 's1', remoteJid: '5531888880000@s.whatsapp.net', id: 'B', status: 1, message: { conversation: 'de outro contato' } },
+    { sessionId: 's1', remoteJid: LID, id: 'C', status: 1, message: { conversation: 'gravada com lid' } },
+  ];
+  const session: Record<string, string> = {
+    'lid-mapping-5531999990000': '"117669403594807"',
+    'lid-mapping-117669403594807_reverse': '"5531999990000"',
+  };
+  const match = (w: any) => messages.filter((m) => m.sessionId === w.sessionId && m.remoteJid === w.remoteJid && m.id === w.id);
+  const db = {
+    session: {
+      findUnique: async ({ where: { sessionId_id: k } }: any) =>
+        k.sessionId === 's1' && session[k.id] ? { data: session[k.id] } : null,
+    },
+    message: {
+      findFirst: async ({ where }: any) => match(where)[0] ?? null,
+      updateMany: async ({ where, data }: any) => {
+        const rows = match(where);
+        rows.forEach((r) => Object.assign(r, data));
+        return { count: rows.length };
+      },
+    },
+    webhook: { findFirst: async () => null },
+  };
+  return { db: db as any, messages };
+}
+
+describe('número e LID do mesmo contato', () => {
+  let db: any;
+  let messages: ReturnType<typeof fakeDb>['messages'];
+  beforeEach(() => ({ db, messages } = fakeDb()));
+
+  it('traduz nos dois sentidos, mesmo com o aparelho no endereço', async () => {
+    expect(await alternateJid(db, 's1', LID)).toBe(PN);
+    expect(await alternateJid(db, 's1', '117669403594807:12@lid')).toBe(PN);
+    expect(await alternateJid(db, 's1', PN)).toBe(LID);
+  });
+
+  it('grupo e contato sem par não têm outro endereço', async () => {
+    expect(await alternateJid(db, 's1', '120363@g.us')).toBeNull();
+    expect(await alternateJid(db, 's1', '999@lid')).toBeNull();
+    expect(await alternateJid(db, 's2', LID)).toBeNull();
+  });
+
+  it('pedido de reenvio vindo com LID acha a mensagem enviada ao número', async () => {
+    expect(await findStoredMessage(db, 's1', { remoteJid: LID, id: 'A' })).toEqual({ conversation: 'oi' });
+    expect(await findStoredMessage(db, 's1', { remoteJid: PN, id: 'A' })).toEqual({ conversation: 'oi' });
+    expect(await findStoredMessage(db, 's1', { remoteJid: PN, id: 'C' })).toEqual({ conversation: 'gravada com lid' });
+  });
+
+  it('não entrega a um contato a mensagem de outro', async () => {
+    expect(await findStoredMessage(db, 's1', { remoteJid: LID, id: 'B' })).toBeUndefined();
+  });
+
+  it('atualiza só a mensagem certa', async () => {
+    expect(await updateStoredMessage(db, 's1', { remoteJid: LID, id: 'A' }, { status: 3 })).toBe(1);
+    expect(messages.map((m) => m.status)).toEqual([3, 1, 1, 1]);
+    expect(await updateStoredMessage(db, 's1', { remoteJid: LID, id: 'naoexiste' }, { status: 3 })).toBe(0);
+  });
+
+  it('a confirmação do WhatsApp com LID grava o status pelo evento', async () => {
+    setPrisma(db);
+    await setLogger({ info() {}, error() {}, warn() {}, debug() {} } as any);
+    const ev = new EventEmitter();
+    messageHandler('s1', ev as any).listen();
+    ev.emit('messages.update', [{ key: { remoteJid: LID, id: 'A', fromMe: true }, update: { status: 4 } }]);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(messages[0].status).toBe(4);
+  });
+});
