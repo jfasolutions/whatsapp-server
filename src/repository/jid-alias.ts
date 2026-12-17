@@ -26,7 +26,24 @@ export async function alternateJid(db: Db, sessionId: string, jid: string): Prom
   return typeof other === 'string' && other ? `${other}${isLid ? PN : LID}` : null;
 }
 
-/** Roda a busca com o endereço recebido; sem resultado, repete com o outro endereço do mesmo contato. */
+/**
+ * Os outros números ligados ao mesmo LID. O `_reverse` guarda só o último número; quem trocou de número fica com dois
+ * apontando para o LID, e a mensagem pode ter sido enviada pelo mais antigo.
+ */
+async function otherNumbersOf(db: Db, sessionId: string, lidJid: string): Promise<string[]> {
+  if (!lidJid.endsWith(LID)) return [];
+  const lid = lidJid.split('@')[0].split(':')[0];
+  const rows = await db.session.findMany({
+    select: { id: true },
+    where: { sessionId, id: { startsWith: 'lid-mapping-' }, data: JSON.stringify(lid) },
+  });
+  return rows
+    .map((r) => r.id.slice('lid-mapping-'.length))
+    .filter((user) => !user.endsWith('_reverse'))
+    .map((user) => `${user}${PN}`);
+}
+
+/** Roda a busca com o endereço recebido; sem resultado, repete com os outros endereços do mesmo contato. */
 async function withAlternate<T>(
   db: Db,
   sessionId: string,
@@ -38,7 +55,17 @@ async function withAlternate<T>(
   if (found(result)) return result;
 
   const other = await alternateJid(db, sessionId, jid);
-  return other ? run(other) : result;
+  if (other) {
+    const viaOther = await run(other);
+    if (found(viaOther)) return viaOther;
+  }
+
+  for (const number of await otherNumbersOf(db, sessionId, jid)) {
+    if (number === other) continue;
+    const viaNumber = await run(number);
+    if (found(viaNumber)) return viaNumber;
+  }
+  return result;
 }
 
 /** Conteúdo de uma mensagem guardada (o Baileys pede para reenviar quando o destinatário não conseguiu abrir). */

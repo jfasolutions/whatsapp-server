@@ -13,10 +13,14 @@ function fakeDb() {
     { sessionId: 's1', remoteJid: PN, id: 'A', status: 1, message: { conversation: 'oi' } },
     { sessionId: 's2', remoteJid: PN, id: 'A', status: 1, message: { conversation: 'outra sessão' } },
     { sessionId: 's1', remoteJid: '5531888880000@s.whatsapp.net', id: 'B', status: 1, message: { conversation: 'de outro contato' } },
+    { sessionId: 's1', remoteJid: '5511777770000@s.whatsapp.net', id: 'D', status: 1, message: { conversation: 'ao número antigo' } },
     { sessionId: 's1', remoteJid: LID, id: 'C', status: 1, message: { conversation: 'gravada com lid' } },
   ];
   const session: Record<string, string> = {
     'lid-mapping-5531999990000': '"117669403594807"',
+    // Número antigo da mesma pessoa: aponta para o LID, mas o _reverse já é do novo.
+    'lid-mapping-5511777770000': '"117669403594807"',
+    'lid-mapping-5531888880000': '"222"',
     'lid-mapping-117669403594807_reverse': '"5531999990000"',
   };
   const match = (w: any) => messages.filter((m) => m.sessionId === w.sessionId && m.remoteJid === w.remoteJid && m.id === w.id);
@@ -24,6 +28,12 @@ function fakeDb() {
     session: {
       findUnique: async ({ where: { sessionId_id: k } }: any) =>
         k.sessionId === 's1' && session[k.id] ? { data: session[k.id] } : null,
+      findMany: async ({ where }: any) =>
+        where.sessionId !== 's1'
+          ? []
+          : Object.keys(session)
+              .filter((id) => id.startsWith(where.id.startsWith) && session[id] === where.data)
+              .map((id) => ({ id })),
     },
     message: {
       findFirst: async ({ where }: any) => match(where)[0] ?? null,
@@ -61,13 +71,18 @@ describe('número e LID do mesmo contato', () => {
     expect(await findStoredMessage(db, 's1', { remoteJid: PN, id: 'C' })).toEqual({ conversation: 'gravada com lid' });
   });
 
+  it('contato com dois números no mesmo LID: acha a enviada ao número antigo', async () => {
+    expect(await findStoredMessage(db, 's1', { remoteJid: LID, id: 'D' })).toEqual({ conversation: 'ao número antigo' });
+    expect(await updateStoredMessage(db, 's1', { remoteJid: LID, id: 'D' }, { status: 3 })).toBe(1);
+  });
+
   it('não entrega a um contato a mensagem de outro', async () => {
     expect(await findStoredMessage(db, 's1', { remoteJid: LID, id: 'B' })).toBeUndefined();
   });
 
   it('atualiza só a mensagem certa', async () => {
     expect(await updateStoredMessage(db, 's1', { remoteJid: LID, id: 'A' }, { status: 3 })).toBe(1);
-    expect(messages.map((m) => m.status)).toEqual([3, 1, 1, 1]);
+    expect(messages.map((m) => m.status)).toEqual([3, 1, 1, 1, 1]);
     expect(await updateStoredMessage(db, 's1', { remoteJid: LID, id: 'naoexiste' }, { status: 3 })).toBe(0);
   });
 
