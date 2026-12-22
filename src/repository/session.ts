@@ -51,10 +51,8 @@ export async function useSession(sessionId: string) {
 
   const del = async (id: string) => {
     try {
-      await model.delete({
-        select: { pkId: true },
-        where: { sessionId_id: { id: fixId(id), sessionId } },
-      });
+      // deleteMany: o Baileys pede para apagar chaves que podem não existir, e isso não é erro (delete lançaria P2025).
+      await model.deleteMany({ where: { id: fixId(id), sessionId } });
     } catch (e) {
       logger.error(e, 'An error occured during session delete');
     }
