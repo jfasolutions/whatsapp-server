@@ -1,6 +1,13 @@
 import type { AuthenticationCreds, SignalDataTypeMap } from '@whiskeysockets/baileys';
 import { useLogger, usePrisma } from './shared.js';
 
+/**
+ * Tipos de chave que não vão para o banco. `message-secret` (Baileys 7.2+) grava uma linha por mensagem enviada, recebida
+ * ou sincronizada, sem prazo para apagar. Só serve para votos, edições e reações cifradas: o Baileys mantém os recentes
+ * em memória e, para o que enviamos, recorre ao `getMessage` (wa.ts).
+ */
+const NOT_PERSISTED = new Set<string>(['message-secret']);
+
 const fixId = (id: string) => id.replace(/\//g, '__').replace(/:/g, '-');
 
 export async function useSession(sessionId: string) {
@@ -81,6 +88,7 @@ export async function useSession(sessionId: string) {
       keys: {
         get: async (type: keyof SignalDataTypeMap, ids: string[]) => {
           const data: { [key: string]: SignalDataTypeMap[typeof type] } = {};
+          if (NOT_PERSISTED.has(type)) return data;
           const fixedIds = ids.map((id) => fixId(`${type}-${id}`));
           const values = await readMany(fixedIds);
 
@@ -97,6 +105,7 @@ export async function useSession(sessionId: string) {
           const tasks: Promise<void>[] = [];
 
           for (const category in data) {
+            if (NOT_PERSISTED.has(category)) continue;
             for (const id in data[category]) {
               const value = data[category][id];
               const sId = `${category}-${id}`;

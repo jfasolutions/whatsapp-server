@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_CONFIG, evaluate, initialState, type Action, type Health, type WatchState } from './core.js';
+import { DEFAULT_CONFIG, evaluate, initialState, memorySample, type Action, type Health, type WatchState } from './core.js';
 
 const MIN = 60_000;
 const T0 = 1_700_000_000_000;
@@ -153,5 +153,32 @@ describe('vigia: várias sessões', () => {
 
     expect(r.all.filter((a) => a.type === 'reconnect').every((a) => (a as { sessionId: string }).sessionId === 'b')).toBe(true);
     expect(r.all.filter((a) => a.type === 'restart')).toHaveLength(1);
+  });
+});
+
+describe('vigia: amostra de memória', () => {
+  it('traz a memória, as sessões conectadas e a última que caiu', () => {
+    const h: Health = {
+      ...health(
+        session({ id: 'a', lastDisconnect: { code: 408, at: T0 } }),
+        session({ id: 'b', state: 'reconnecting', lastDisconnect: { code: 500, at: T0 + MIN } }),
+        session({ id: 'c' })
+      ),
+      uptimeSec: 60,
+      heapUsedMb: 50,
+      rssMb: 185,
+    };
+    expect(memorySample(h)).toEqual({
+      heapUsedMb: 50,
+      rssMb: 185,
+      uptimeSec: 60,
+      connected: 2,
+      total: 3,
+      lastDisconnect: { sessionId: 'b', code: 500, at: new Date(T0 + MIN).toISOString() },
+    });
+  });
+
+  it('nenhuma queda: lastDisconnect nulo', () => {
+    expect(memorySample(health(session())).lastDisconnect).toBeNull();
   });
 });

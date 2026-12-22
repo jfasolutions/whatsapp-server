@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import 'dotenv/config';
-import { DEFAULT_CONFIG, evaluate, initialState, type Action, type Health, type WatchConfig } from './core.js';
+import { DEFAULT_CONFIG, evaluate, initialState, memorySample, type Action, type Health, type WatchConfig } from './core.js';
 
 /**
  * Executor do vigia: a cada minuto consulta o GET /health do serviço, aplica as ações decididas em core.ts
@@ -94,7 +94,8 @@ async function tick() {
     const health = await fetchHealth();
     const result = evaluate(health, Date.now(), state, config);
     state = result.state;
-    if (!health) log('health-failed', { failures: state.healthFailures });
+    if (health) log('memory', memorySample(health));
+    else log('health-failed', { failures: state.healthFailures });
     for (const action of result.actions) await apply(action);
   } catch (e) {
     log('tick-error', { error: String(e) });

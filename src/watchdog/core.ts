@@ -17,7 +17,29 @@ export interface HealthSession {
 
 export interface Health {
   status: string;
+  uptimeSec?: number;
+  heapUsedMb?: number;
+  rssMb?: number;
   sessions: HealthSession[];
+}
+
+/**
+ * Amostra de memória para o log do vigia: mostra se o consumo cresce aos poucos ou dispara de uma vez, e qual sessão caiu
+ * por último (o processo que estoura a memória não consegue registrar isso sozinho).
+ */
+export function memorySample(health: Health) {
+  const last = health.sessions.reduce<HealthSession | null>(
+    (a, s) => (s.lastDisconnect && s.lastDisconnect.at > (a?.lastDisconnect?.at ?? 0) ? s : a),
+    null
+  );
+  return {
+    heapUsedMb: health.heapUsedMb,
+    rssMb: health.rssMb,
+    uptimeSec: health.uptimeSec,
+    connected: health.sessions.filter((s) => s.state === 'connected').length,
+    total: health.sessions.length,
+    lastDisconnect: last?.lastDisconnect ? { sessionId: last.id, code: last.lastDisconnect.code, at: new Date(last.lastDisconnect.at).toISOString() } : null,
+  };
 }
 
 export interface WatchConfig {

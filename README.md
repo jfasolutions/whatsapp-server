@@ -112,6 +112,9 @@ intervalo mínimo de 10 min e no máximo 3 por hora). Logout/bloqueio só geram 
 ecosystem.config.cjs && pm2 save`. Fora do PM2 (systemd/container), rode `node dist/watchdog/index.js` e ajuste
 `WATCHDOG_RESTART_CMD`.
 
+**Memória.** A cada verificação o vigia registra uma linha `memory` (heap, RSS, tempo no ar, sessões conectadas e a última que caiu),
+para mostrar se o consumo cresce aos poucos ou dispara numa reconexão: `grep '"memory"' ~/.pm2/logs/sendall-watchdog-out*.log`.
+
 **Logs.** Erros do Prisma/Baileys são resumidos (`src/log-utils.ts`): antes, um lote recusado despejava o conteúdo inteiro e gerava
 arquivos de dezenas de MB em segundos.
 

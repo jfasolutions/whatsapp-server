@@ -10,7 +10,8 @@ import { logger, prisma } from './shared.js';
 import { delay } from './utils.js';
 import { reportedStatus, SessionSupervisor, wsStatusOf } from './supervisor.js';
 
-type Session = WASocket & {
+// O Baileys 7 tem um destroy() próprio (Promise<void>); o nosso o substitui e devolve se o logout funcionou.
+type Session = Omit<WASocket, 'destroy'> & {
   sessionId: string;
   destroy: (logout?: boolean) => Promise<boolean>;
   store: Store;
