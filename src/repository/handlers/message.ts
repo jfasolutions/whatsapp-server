@@ -83,6 +83,33 @@ export default function messageHandler(sessionId: string, event: BaileysEventEmi
   const logger = useLogger();
   let listening = false;
 
+  /**
+   * Numa reconexão chegam centenas de mensagens e, logo atrás, os recibos delas. Sem ordem, o recibo procura uma mensagem
+   * que ainda não foi gravada e se perde (ela fica "enviada" para sempre). Por isso as atualizações rodam uma por vez,
+   * depois das gravações que começaram antes. As gravações não esperam nada, para não atrasar o webhook das recebidas.
+   */
+  let saves: Promise<unknown> = Promise.resolve();
+  let updates: Promise<unknown> = Promise.resolve();
+  const onError = (e: unknown) => logger.error(e, 'An error occured during message event');
+
+  const saving =
+    <A>(run: (arg: A) => unknown) =>
+    (arg: A) => {
+      const save = Promise.resolve(run(arg)).catch(onError);
+      const before = saves;
+      // Sem valor de retorno: guardar o resultado anterior dentro do novo cresceria para sempre.
+      saves = save.then(() => before).then(() => undefined);
+    };
+  const afterSaves =
+    <A>(run: (arg: A) => unknown) =>
+    (arg: A) => {
+      const before = saves;
+      updates = updates
+        .then(() => before)
+        .then(() => run(arg))
+        .then(() => undefined, onError);
+    };
+
   const set: BaileysEventHandler<'messaging-history.set'> = async ({ messages, isLatest }) => {
     try {
       const validMessages = messages.filter(
@@ -288,27 +315,36 @@ export default function messageHandler(sessionId: string, event: BaileysEventEmi
     }
   };
 
+  const listeners = {
+    'messaging-history.set': saving(set),
+    'messages.upsert': saving(upsert),
+    'messages.update': afterSaves(update),
+    'messages.delete': del,
+    'message-receipt.update': afterSaves(updateReceipt),
+    'messages.reaction': afterSaves(updateReaction),
+  };
+
   const listen = () => {
     if (listening) return;
 
-    event.on('messaging-history.set', set);
-    event.on('messages.upsert', upsert);
-    event.on('messages.update', update);
-    event.on('messages.delete', del);
-    event.on('message-receipt.update', updateReceipt);
-    event.on('messages.reaction', updateReaction);
+    event.on('messaging-history.set', listeners['messaging-history.set']);
+    event.on('messages.upsert', listeners['messages.upsert']);
+    event.on('messages.update', listeners['messages.update']);
+    event.on('messages.delete', listeners['messages.delete']);
+    event.on('message-receipt.update', listeners['message-receipt.update']);
+    event.on('messages.reaction', listeners['messages.reaction']);
     listening = true;
   };
 
   const unlisten = () => {
     if (!listening) return;
 
-    event.off('messaging-history.set', set);
-    event.off('messages.upsert', upsert);
-    event.off('messages.update', update);
-    event.off('messages.delete', del);
-    event.off('message-receipt.update', updateReceipt);
-    event.off('messages.reaction', updateReaction);
+    event.off('messaging-history.set', listeners['messaging-history.set']);
+    event.off('messages.upsert', listeners['messages.upsert']);
+    event.off('messages.update', listeners['messages.update']);
+    event.off('messages.delete', listeners['messages.delete']);
+    event.off('message-receipt.update', listeners['message-receipt.update']);
+    event.off('messages.reaction', listeners['messages.reaction']);
     listening = false;
   };
 
