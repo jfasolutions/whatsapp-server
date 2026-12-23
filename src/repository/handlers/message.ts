@@ -71,6 +71,13 @@ function markForwarded(dedupeKey: string): boolean {
   return true;
 }
 
+/**
+ * O recibo de outro aparelho da nossa própria conta chega sem o destinatário (`remoteJid`). Ele não diz nada sobre o
+ * contato e tem que ser ignorado: o Prisma descarta filtro undefined, então a busca só pelo id acharia a mensagem e
+ * trocaria o "lida" do contato pelo "entregue" do nosso aparelho.
+ */
+const hasChat = (key: WAMessageKey) => !!key.remoteJid;
+
 export default function messageHandler(sessionId: string, event: BaileysEventEmitter) {
   const prisma = usePrisma();
   const logger = useLogger();
@@ -158,6 +165,11 @@ export default function messageHandler(sessionId: string, event: BaileysEventEmi
     const webhookUrl = await getWebhookUrl(sessionId);
 
     for (const { update, key } of updates) {
+      if (!hasChat(key)) {
+        logger.debug({ key, update }, 'Ignored message update without remoteJid');
+        continue;
+      }
+
       try {
         // removeNullable=false: um update de revogação zera `message` pra
         // null explicitamente — precisamos mandar esse null pro updateMany,
@@ -206,6 +218,11 @@ export default function messageHandler(sessionId: string, event: BaileysEventEmi
 
   const updateReceipt: BaileysEventHandler<'message-receipt.update'> = async (updates) => {
     for (const { key, receipt } of updates) {
+      if (!hasChat(key)) {
+        logger.debug({ key, receipt }, 'Ignored message receipt without remoteJid');
+        continue;
+      }
+
       try {
         await prisma.$transaction(async (tx) => {
           const message = await tx.message.findFirst({

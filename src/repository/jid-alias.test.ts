@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events';
-import { beforeEach, describe, expect, it } from 'vitest';
-import messageHandler from './handlers/message.js';
+import axios from 'axios';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import messageHandler, { invalidateWebhookCache } from './handlers/message.js';
 import { alternateJid, findStoredMessage, updateStoredMessage } from './jid-alias.js';
 import { setLogger, setPrisma } from './shared.js';
 
@@ -23,7 +24,11 @@ function fakeDb() {
     'lid-mapping-5531888880000': '"222"',
     'lid-mapping-117669403594807_reverse': '"5531999990000"',
   };
-  const match = (w: any) => messages.filter((m) => m.sessionId === w.sessionId && m.remoteJid === w.remoteJid && m.id === w.id);
+  // Como o Prisma, ignora o filtro undefined.
+  const match = (w: any) =>
+    messages.filter(
+      (m) => m.sessionId === w.sessionId && (w.remoteJid === undefined || m.remoteJid === w.remoteJid) && m.id === w.id
+    );
   const db = {
     session: {
       findUnique: async ({ where: { sessionId_id: k } }: any) =>
@@ -94,5 +99,36 @@ describe('número e LID do mesmo contato', () => {
     ev.emit('messages.update', [{ key: { remoteJid: LID, id: 'A', fromMe: true }, update: { status: 4 } }]);
     await new Promise((r) => setTimeout(r, 20));
     expect(messages[0].status).toBe(4);
+  });
+
+  it('recibo do nosso próprio aparelho (sem destinatário) não mexe na mensagem nem avisa o webhook', async () => {
+    const errors: unknown[] = [];
+    const post = vi.spyOn(axios, 'post').mockResolvedValue({});
+    db.webhook.findFirst = async () => ({ url: 'http://webhook.test' });
+    db.$transaction = async (run: any) => run(db);
+    db.message.update = vi.fn();
+    setPrisma(db);
+    await setLogger({ info() {}, error: (e: unknown) => errors.push(e), warn() {}, debug() {} } as any);
+    invalidateWebhookCache('s1');
+    messages[0].status = 4;
+
+    const ev = new EventEmitter();
+    messageHandler('s1', ev as any).listen();
+    const own = (id: string) => ({ remoteJid: undefined, id, fromMe: true });
+    ev.emit('messages.update', [
+      { key: own('A'), update: { status: 3 } },
+      { key: own('naoexiste'), update: { status: 3 } },
+      // O recibo do contato, no mesmo lote, continua valendo.
+      { key: { remoteJid: LID, id: 'C', fromMe: true }, update: { status: 3 } },
+    ]);
+    ev.emit('message-receipt.update', [{ key: own('A'), receipt: { userJid: '1@lid', receiptTimestamp: 1 } }]);
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(errors).toEqual([]);
+    expect(messages.map((m) => m.status)).toEqual([4, 1, 1, 1, 3]);
+    expect(db.message.update).not.toHaveBeenCalled();
+    expect(post.mock.calls.map((c: any) => c[1].status_update.key.id)).toEqual(['C']);
+    post.mockRestore();
+    invalidateWebhookCache('s1');
   });
 });

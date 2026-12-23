@@ -89,11 +89,13 @@ export async function updateStoredMessage(
   key: { remoteJid?: string | null; id?: string | null },
   data: Record<string, any>
 ): Promise<number> {
+  if (!key.remoteJid || !key.id) return 0;
+  const id = key.id;
   const result = await withAlternate(
     db,
     sessionId,
-    key.remoteJid!,
-    (remoteJid) => db.message.updateMany({ data, where: { id: key.id!, remoteJid, sessionId } }),
+    key.remoteJid,
+    (remoteJid) => db.message.updateMany({ data, where: { id, remoteJid, sessionId } }),
     (r) => r.count > 0
   );
   return result.count;
