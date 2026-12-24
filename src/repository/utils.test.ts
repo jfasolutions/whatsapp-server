@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import { describe, expect, it } from 'vitest';
 import { isLongLike, pickKnownFields, transformPrisma } from './utils.js';
 
@@ -35,6 +36,12 @@ describe('campos do Baileys que o Prisma recusava (causa dos erros de gravação
     const data = { a: 1, b: 2 };
     expect(pickKnownFields(data, null)).toBe(data);
     expect(pickKnownFields(data, new Set(['a']))).toEqual({ a: 1 });
+  });
+
+  it('null em coluna Json vira DbNull; nas outras colunas continua null', () => {
+    const data = transformPrisma({ message: null, pushName: null, status: 4 }, false, 'Message') as any;
+    expect(data).toEqual({ message: Prisma.DbNull, pushName: null, status: 4 });
+    expect(transformPrisma({ message: null }, true, 'Message')).toEqual({});
   });
 
   it('remove nulos e converte Uint8Array em Buffer, como antes', () => {

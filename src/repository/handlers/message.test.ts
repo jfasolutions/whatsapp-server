@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events';
 import axios from 'axios';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Prisma } from '@prisma/client';
 import messageHandler, { invalidateWebhookCache } from './message.js';
 import { setLogger, setPrisma } from '../shared.js';
 
@@ -176,5 +177,27 @@ describe('o status nunca anda para trás', () => {
     expect(rows.get('a')).toMatchObject({ status: 4, message: { conversation: 'nova' } });
     expect(rows.get('b').status).toBe(4);
     expect(rows.get('c').status).toBe(2);
+  });
+});
+
+describe('mensagem apagada para todos', () => {
+  it('limpa o conteúdo gravado e não troca a chave da mensagem', async () => {
+    const { db, rows } = slowDb();
+    const updateMany = vi.spyOn(db.message, 'updateMany');
+    const errors: unknown[] = [];
+    setPrisma(db);
+    await setLogger({ info() {}, error: (e: unknown) => errors.push(e), warn() {}, debug() {} } as any);
+    const ev = new EventEmitter();
+    messageHandler('apagada', ev as any).listen();
+    rows.set('a', { status: 4, key: key('a'), message: { conversation: 'segredo' } });
+
+    // Como o Baileys manda: `message` nulo e, em `key`, a chave do aviso de exclusão (outro id).
+    ev.emit('messages.update', [{ key: key('a'), update: { message: null, messageStubType: 1, key: key('aviso') } }]);
+    await nap(40);
+
+    expect(errors).toEqual([]);
+    // O Prisma recusa null puro em coluna Json; tem que ser o DbNull.
+    expect((updateMany.mock.calls[0][0] as any).data.message).toBe(Prisma.DbNull);
+    expect(rows.get('a')).toMatchObject({ status: 4, messageStubType: 1, key: key('a') });
   });
 });

@@ -23,15 +23,20 @@ export function pickKnownFields<T extends Record<string, any>>(data: T, fields: 
   return out as T;
 }
 
-const modelFieldsCache = new Map<string, ReadonlySet<string>>();
-function modelFields(model: string): ReadonlySet<string> | null {
+type ModelFields = { all: ReadonlySet<string>; json: ReadonlySet<string> };
+const modelFieldsCache = new Map<string, ModelFields>();
+function modelFields(model: string): ModelFields | null {
   const cached = modelFieldsCache.get(model);
   if (cached) return cached;
   const found = (Prisma as any).dmmf?.datamodel?.models?.find((m: { name: string }) => m.name === model);
   if (!found) return null;
-  const set = new Set<string>(found.fields.map((f: { name: string }) => f.name));
-  modelFieldsCache.set(model, set);
-  return set;
+  const fields = found.fields as { name: string; type: string }[];
+  const result = {
+    all: new Set(fields.map((f) => f.name)),
+    json: new Set(fields.filter((f) => f.type === 'Json').map((f) => f.name)),
+  };
+  modelFieldsCache.set(model, result);
+  return result;
 }
 
 /** Transform object props value into Prisma-supported types */
@@ -41,7 +46,8 @@ export function transformPrisma<T extends Record<string, any>>(
   /** Nome do modelo do Prisma (Chat, Contact, Message): descarta campos que a tabela não tem. */
   model?: 'Chat' | 'Contact' | 'Message'
 ): MakeTransformedPrisma<T> {
-  const obj = pickKnownFields({ ...data }, model ? modelFields(model) : null) as any;
+  const fields = model ? modelFields(model) : null;
+  const obj = pickKnownFields({ ...data }, fields?.all ?? null) as any;
 
   for (const [key, val] of Object.entries(obj)) {
     if (val instanceof Uint8Array) {
@@ -50,6 +56,9 @@ export function transformPrisma<T extends Record<string, any>>(
       obj[key] = toNumberSafe(val);
     } else if (removeNullable && (typeof val === 'undefined' || val === null)) {
       delete obj[key];
+    } else if (val === null && fields?.json.has(key)) {
+      // O Prisma recusa null puro em coluna Json (é o caso da mensagem apagada, que chega com `message: null`).
+      obj[key] = Prisma.DbNull;
     }
   }
 

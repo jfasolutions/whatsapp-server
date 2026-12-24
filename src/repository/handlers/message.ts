@@ -215,6 +215,12 @@ export default function messageHandler(sessionId: string, event: BaileysEventEmi
           update = rest;
         }
 
+        // Na mensagem apagada, `key` é a chave do aviso de exclusão: gravada, trocaria a identidade da mensagem.
+        if (update.key && update.key.id !== key.id) {
+          const { key: _notice, ...rest } = update;
+          update = rest;
+        }
+
         // removeNullable=false: um update de revogação zera `message` pra
         // null explicitamente — precisamos mandar esse null pro updateMany,
         // senão o conteúdo antigo fica preso na linha.
