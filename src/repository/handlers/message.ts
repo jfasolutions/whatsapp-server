@@ -8,7 +8,7 @@ import type {
 import { useLogger, usePrisma } from '../shared.js';
 import type { BaileysEventHandler } from '../types.js';
 import { transformPrisma } from '../utils.js';
-import { updateStoredMessage } from '../jid-alias.js';
+import { findStoredStatus, updateStoredMessage } from '../jid-alias.js';
 import axios from 'axios';
 
 const getKeyAuthor = (key: WAMessageKey | undefined | null) =>
@@ -162,12 +162,20 @@ export default function messageHandler(sessionId: string, event: BaileysEventEmi
 
         if (shouldPersist(message)) {
           const data = transformPrisma(message, true, 'Message');
+          // A mesma mensagem pode ser entregue de novo, com o status inicial: o que já está gravado só pode subir.
+          const { status, ...changes } = data as typeof data & { status?: number };
           await prisma.message.upsert({
             select: { pkId: true },
             create: { ...data, remoteJid: jid, id: message.key.id, sessionId },
-            update: { ...data },
+            update: changes,
             where: { sessionId_remoteJid_id: { remoteJid: jid, id: message.key.id, sessionId } },
           });
+          if (typeof status === 'number') {
+            await prisma.message.updateMany({
+              data: { status },
+              where: { remoteJid: jid, id: message.key.id, sessionId, OR: [{ status: null }, { status: { lt: status } }] },
+            });
+          }
         }
 
         if (type === 'notify') {
@@ -191,13 +199,22 @@ export default function messageHandler(sessionId: string, event: BaileysEventEmi
   const update: BaileysEventHandler<'messages.update'> = async (updates) => {
     const webhookUrl = await getWebhookUrl(sessionId);
 
-    for (const { update, key } of updates) {
+    for (const { update: received, key } of updates) {
+      let update = received;
       if (!hasChat(key)) {
         logger.debug({ key, update }, 'Ignored message update without remoteJid');
         continue;
       }
 
       try {
+        // O contato pode ter vários aparelhos: um lê e outro, horas depois, confirma a entrega. O status atrasado não vale,
+        // nem aqui nem no webhook. O erro de envio (0) não é etapa da entrega e passa sempre.
+        if (update.status && ((await findStoredStatus(prisma, sessionId, key)) ?? 0) > update.status) {
+          const { status: _late, ...rest } = update;
+          if (!Object.keys(rest).length) continue;
+          update = rest;
+        }
+
         // removeNullable=false: um update de revogação zera `message` pra
         // null explicitamente — precisamos mandar esse null pro updateMany,
         // senão o conteúdo antigo fica preso na linha.

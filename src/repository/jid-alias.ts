@@ -68,25 +68,35 @@ async function withAlternate<T>(
   return result;
 }
 
-/** Conteúdo de uma mensagem guardada (o Baileys pede para reenviar quando o destinatário não conseguiu abrir). */
-export async function findStoredMessage(db: Db, sessionId: string, key: { remoteJid?: string | null; id?: string | null }) {
-  if (!key.remoteJid || !key.id) return undefined;
+type StoredKey = { remoteJid?: string | null; id?: string | null };
+
+async function findStored(db: Db, sessionId: string, key: StoredKey) {
+  if (!key.remoteJid || !key.id) return null;
   const id = key.id;
-  const row = await withAlternate(
+  return withAlternate(
     db,
     sessionId,
     key.remoteJid,
     (remoteJid) => db.message.findFirst({ where: { remoteJid, id, sessionId } }),
     (r) => r !== null
   );
-  return row?.message ?? undefined;
+}
+
+/** Conteúdo de uma mensagem guardada (o Baileys pede para reenviar quando o destinatário não conseguiu abrir). */
+export async function findStoredMessage(db: Db, sessionId: string, key: StoredKey) {
+  return (await findStored(db, sessionId, key))?.message ?? undefined;
+}
+
+/** Status de uma mensagem guardada, ou null quando ela não está no banco. */
+export async function findStoredStatus(db: Db, sessionId: string, key: StoredKey): Promise<number | null> {
+  return (await findStored(db, sessionId, key))?.status ?? null;
 }
 
 /** Atualiza a mensagem guardada; devolve quantas linhas mudaram. */
 export async function updateStoredMessage(
   db: Db,
   sessionId: string,
-  key: { remoteJid?: string | null; id?: string | null },
+  key: StoredKey,
   data: Record<string, any>
 ): Promise<number> {
   if (!key.remoteJid || !key.id) return 0;

@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events';
-import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import messageHandler from './message.js';
+import axios from 'axios';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import messageHandler, { invalidateWebhookCache } from './message.js';
 import { setLogger, setPrisma } from '../shared.js';
 
 const nap = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -23,8 +24,11 @@ function slowDb() {
         // A primeira atualização demora mais: sem fila, a segunda passa na frente dela.
         await nap(data.status === 3 ? 10 : 1);
         const row = rows.get(where.id);
-        if (row) Object.assign(row, data);
-        return { count: row ? 1 : 0 };
+        // Imita o filtro "status vazio ou menor que" do Prisma.
+        const below = where.OR?.find((c: any) => c.status?.lt !== undefined)?.status.lt;
+        if (!row || (below !== undefined && row.status != null && row.status >= below)) return { count: 0 };
+        Object.assign(row, data);
+        return { count: 1 };
       },
       findFirst: async ({ where }: any) => (await nap(1), rows.get(where.id) ?? null),
       update: async ({ where, data }: any) => {
@@ -97,5 +101,80 @@ describe('recibos que chegam enquanto as mensagens ainda são gravadas (fila de 
     await nap(200);
     expect(errors.length).toBeGreaterThan(0);
     expect(rows.get('m0').status).toBe(4);
+  });
+});
+
+describe('o status nunca anda para trás', () => {
+  let rows: Map<string, any>;
+  let ev: EventEmitter;
+  let post: any;
+
+  beforeAll(() => import('@whiskeysockets/baileys'));
+  beforeEach(async () => {
+    const slow = slowDb();
+    rows = slow.rows;
+    slow.db.webhook.findFirst = async () => ({ url: 'http://webhook.test' });
+    setPrisma(slow.db);
+    await setLogger({ info() {}, error() {}, warn() {}, debug() {} } as any);
+    post = vi.spyOn(axios, 'post').mockResolvedValue({});
+    invalidateWebhookCache('status');
+    ev = new EventEmitter();
+    messageHandler('status', ev as any).listen();
+  });
+  afterEach(() => post.mockRestore());
+
+  const update = (id: string, change: Record<string, any>) => ev.emit('messages.update', [{ key: key(id), update: change }]);
+  const sent = () => post.mock.calls.map((c: any) => c[1].status_update?.status).filter((v: any) => v !== undefined);
+
+  it('"entregue" de outro aparelho do contato, depois de "lida", não grava nem vai ao webhook', async () => {
+    rows.set('a', { status: 2 });
+    update('a', { status: 4 });
+    update('a', { status: 3 });
+    await nap(60);
+    expect(rows.get('a').status).toBe(4);
+    expect(sent()).toEqual([4]);
+  });
+
+  it('continua subindo: entregue, lida, reproduzida', async () => {
+    rows.set('a', { status: 2 });
+    for (const status of [3, 4, 5]) update('a', { status });
+    await nap(80);
+    expect(rows.get('a').status).toBe(5);
+    expect(sent()).toEqual([3, 4, 5]);
+  });
+
+  it('o resto da atualização vale mesmo com status atrasado, e o erro de envio é gravado', async () => {
+    rows.set('a', { status: 4 });
+    update('a', { status: 3, starred: true });
+    await nap(40);
+    expect(rows.get('a')).toMatchObject({ status: 4, starred: true });
+
+    rows.set('b', { status: 1 });
+    update('b', { status: 0 });
+    await nap(40);
+    expect(rows.get('b').status).toBe(0);
+  });
+
+  it('mensagem fora do banco continua avisando o webhook', async () => {
+    update('fora', { status: 3 });
+    await nap(40);
+    expect(sent()).toEqual([3]);
+  });
+
+  it('a mesma mensagem entregue de novo não volta para "enviada", mas pode subir', async () => {
+    const again = (id: string, status: number) =>
+      ev.emit('messages.upsert', {
+        type: 'append',
+        messages: [{ key: key(id), status, message: { conversation: 'nova' }, messageTimestamp: 1 }],
+      });
+    rows.set('a', { status: 4 });
+    rows.set('b', { status: 2 });
+    again('a', 2);
+    again('b', 4);
+    again('c', 2);
+    await nap(80);
+    expect(rows.get('a')).toMatchObject({ status: 4, message: { conversation: 'nova' } });
+    expect(rows.get('b').status).toBe(4);
+    expect(rows.get('c').status).toBe(2);
   });
 });
